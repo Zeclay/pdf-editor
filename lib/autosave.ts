@@ -8,7 +8,7 @@
  * All public functions are safe to call on the first render — they open (and
  * migrate) the database on demand and resolve/reject cleanly.
  */
-import type { Annotation, InkStroke } from "./types";
+import type { Annotation, InkStroke, FormValues } from "./types";
 
 /** Skip autosave for PDFs larger than this to avoid filling IndexedDB quota. */
 const MAX_AUTOSAVE_BYTES = 50 * 1024 * 1024; // 50 MB
@@ -22,6 +22,8 @@ export interface SessionData {
   pdfBytes: Uint8Array;
   annotations: Annotation[];
   strokes: InkStroke[];
+  /** Filled AcroForm values, keyed by field name. Optional for back-compat. */
+  formValues?: FormValues;
   fileName: string;
   savedAt: number; // Date.now()
 }

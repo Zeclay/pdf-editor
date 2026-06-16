@@ -25,13 +25,23 @@ import {
   RotateCw,
   CheckCircle2,
   AlertCircle,
+  ClipboardList,
 } from "lucide-react";
 import DraggableOverlay from "./DraggableOverlay";
 import DrawingLayer from "./DrawingLayer";
+import FormFieldLayer from "./FormFieldLayer";
 import SignatureModal from "./SignatureModal";
 import SplitModal from "./SplitModal";
-import type { Annotation, DrawTool, InkStroke, PageDimensions } from "@/lib/types";
+import type {
+  Annotation,
+  DrawTool,
+  InkStroke,
+  PageDimensions,
+  FormField,
+  FormValues,
+} from "@/lib/types";
 import { getScale, newId } from "@/lib/coords";
+import { detectFormFields } from "@/lib/forms";
 import { bakeAnnotations, extractPages, downloadBytes, baseName } from "@/lib/export";
 import { saveSession, loadSession, clearSession } from "@/lib/autosave";
 import type { SessionData } from "@/lib/autosave";
@@ -104,6 +114,17 @@ export default function PdfEditor() {
   const dragPageIdx = useRef<number | null>(null);
   const [thumbOverIdx, setThumbOverIdx] = useState<number | null>(null);
 
+  // ---- AcroForm fields ----
+  const [formFields, setFormFields] = useState<FormField[]>([]);
+  const [formValues, setFormValues] = useState<FormValues>({});
+  const [formMode, setFormMode] = useState(false);
+  /**
+   * When set before a `setPdfBytes`, the next detect pass re-seeds form values
+   * (fresh document or restored session) instead of preserving the current
+   * ones. Page ops / undo leave it null so the user's entries survive.
+   */
+  const seedFormRef = useRef<{ override?: FormValues } | null>(null);
+
   // ---- validation / warnings ----
   const [fileError, setFileError] = useState<string | null>(null);
   /** True when the loaded PDF had its encryption flag set (password-protected). */
@@ -124,6 +145,13 @@ export default function PdfEditor() {
 
   const toggleDrawTool = (tool: DrawTool) => {
     setDrawTool((t) => (t === tool ? null : tool));
+    setSelectedId(null);
+    setFormMode(false);
+  };
+
+  const toggleFormMode = () => {
+    setFormMode((m) => !m);
+    setDrawTool(null);
     setSelectedId(null);
   };
 
@@ -182,14 +210,14 @@ export default function PdfEditor() {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(async () => {
       try {
-        await saveSession({ pdfBytes, annotations, strokes, fileName, savedAt: Date.now() });
+        await saveSession({ pdfBytes, annotations, strokes, formValues, fileName, savedAt: Date.now() });
         setSaveStatus("saved");
       } catch {
         setSaveStatus("error");
       }
     }, AUTOSAVE_DELAY_MS);
     return () => { if (saveTimerRef.current) clearTimeout(saveTimerRef.current); };
-  }, [pdfBytes, annotations, strokes, fileName]);
+  }, [pdfBytes, annotations, strokes, formValues, fileName]);
 
   // =========================================================================
   // Sidebar: auto-scroll active thumbnail into view
@@ -198,6 +226,45 @@ export default function PdfEditor() {
     if (!sidebarOpen) return;
     thumbRefs.current[activePage]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [activePage, sidebarOpen]);
+
+  // =========================================================================
+  // AcroForm: re-detect fields whenever the document bytes change
+  // =========================================================================
+  // Runs on first load, page ops (delete/rotate/reorder) and undo/redo. Field
+  // geometry is always refreshed; values are only re-seeded when `seedFormRef`
+  // is set (new file or restored session) — otherwise the user's entries are
+  // kept so edits survive a rotate or page delete.
+  useEffect(() => {
+    if (!pdfBytes) {
+      setFormFields([]);
+      setFormValues({});
+      setFormMode(false);
+      return;
+    }
+    let cancelled = false;
+    detectFormFields(pdfBytes)
+      .then(({ fields, values }) => {
+        if (cancelled) return;
+        setFormFields(fields);
+        const seed = seedFormRef.current;
+        if (seed) {
+          seedFormRef.current = null;
+          setFormValues({ ...values, ...(seed.override ?? {}) });
+          setFormMode(fields.length > 0);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setFormFields([]);
+      });
+    return () => { cancelled = true; };
+  }, [pdfBytes]);
+
+  const updateFormValue = useCallback(
+    (name: string, value: string | boolean | string[]) => {
+      setFormValues((prev) => ({ ...prev, [name]: value }));
+    },
+    []
+  );
 
   // =========================================================================
   // File management
@@ -256,6 +323,7 @@ export default function PdfEditor() {
 
         setWasEncrypted(foundEncrypted);
         setNumPages(0);
+        seedFormRef.current = {}; // re-read form values from the new document
         setPdfBytes(bytes);
         if (!pdfBytes) setFileName(candidates[0].name);
         setPageDims({});
@@ -272,6 +340,7 @@ export default function PdfEditor() {
   const handleRestore = useCallback(() => {
     if (!pendingSession) return;
     setNumPages(0);
+    seedFormRef.current = { override: pendingSession.formValues };
     setPdfBytes(pendingSession.pdfBytes);
     setAnnotations(pendingSession.annotations);
     setStrokes(pendingSession.strokes);
@@ -460,10 +529,10 @@ export default function PdfEditor() {
     if (!pdfBytes) return;
     setIsBusy(true);
     try {
-      const bytes = await bakeAnnotations(pdfBytes, annotations, strokes);
+      const bytes = await bakeAnnotations(pdfBytes, annotations, strokes, formValues);
       downloadBytes(bytes, `${baseName(fileName)}-final.pdf`);
     } finally { setIsBusy(false); }
-  }, [pdfBytes, annotations, strokes, fileName]);
+  }, [pdfBytes, annotations, strokes, formValues, fileName]);
 
   // =========================================================================
   // Render — upload / drop zone
@@ -569,6 +638,15 @@ export default function PdfEditor() {
         <ToolbarButton icon={<Type size={16} />} label="Add Text" onClick={addText} />
         <ToolbarButton icon={<PenLine size={16} />} label="Sign" onClick={() => setShowSignatureModal(true)} />
         <ToolbarButton icon={<Scissors size={16} />} label="Split" onClick={() => setShowSplitModal(true)} />
+        {formFields.length > 0 && (
+          <ToolbarButton
+            icon={<ClipboardList size={16} />}
+            label={`Form (${new Set(formFields.map((f) => f.name)).size})`}
+            title="Fill interactive form fields"
+            active={formMode}
+            onClick={toggleFormMode}
+          />
+        )}
 
         <div className="mx-3 h-5 w-px bg-gray-200" />
 
@@ -859,6 +937,16 @@ export default function PdfEditor() {
                       blend={strokeStyle.blend}
                       onAddStroke={(s) => { pushHistory(); setStrokes((prev) => [...prev, s]); }}
                       onDeleteStroke={(id) => { pushHistory(); setStrokes((prev) => prev.filter((s) => s.id !== id)); }}
+                    />
+                  )}
+                  {dims && formFields.length > 0 && (
+                    <FormFieldLayer
+                      pageIndex={i}
+                      scale={scale}
+                      fields={formFields}
+                      values={formValues}
+                      active={formMode}
+                      onChange={updateFormValue}
                     />
                   )}
                   {dims &&
