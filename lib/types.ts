@@ -69,3 +69,60 @@ export interface InkStroke {
   /** "multiply" keeps text readable under highlighter ink in the final PDF */
   blend: "normal" | "multiply";
 }
+
+// ---------------------------------------------------------------------------
+// AcroForm fields (interactive PDF forms)
+// ---------------------------------------------------------------------------
+
+export type FormFieldType =
+  | "text"
+  | "checkbox"
+  | "radio"
+  | "dropdown"
+  | "optionlist";
+
+/**
+ * One *widget* of an interactive AcroForm field, ready to render as an HTML
+ * input overlay. Geometry follows the same convention as Annotation:
+ * **PDF points, top-left origin** — so `FormFieldLayer` multiplies by `scale`
+ * to position inputs and never has to think about pdf-lib's bottom-left y.
+ *
+ * A single logical field can produce several widgets (e.g. a radio group has
+ * one widget per option, a field can repeat on many pages). They all share
+ * the same `name`, which is the key into `FormValues` and the identifier used
+ * to write the value back at export time.
+ */
+export interface FormField {
+  /** Stable React key: `${name}#${widgetIndex}`. */
+  id: string;
+  /** Fully-qualified AcroForm field name (the FormValues key). */
+  name: string;
+  type: FormFieldType;
+  /** 0-based page index in the current document. */
+  pageIndex: number;
+  /** Top-left x, PDF points. */
+  x: number;
+  /** Top-left y (from the TOP of the page), PDF points. */
+  y: number;
+  width: number;
+  height: number;
+  /** radio only — the option this particular widget toggles. */
+  option?: string;
+  /** dropdown / optionlist — the selectable options. */
+  options?: string[];
+  /** text only — render a <textarea> instead of an <input>. */
+  multiline?: boolean;
+  /** text only — maxlength, if the field declares one. */
+  maxLength?: number;
+  /** Render disabled; never written on export. */
+  readOnly?: boolean;
+}
+
+/**
+ * Current value of every form field, keyed by FormField.name:
+ *   - text / dropdown → string
+ *   - checkbox        → boolean
+ *   - radio           → string (the selected option, "" = none)
+ *   - optionlist      → string[] (multi-select)
+ */
+export type FormValues = Record<string, string | boolean | string[]>;

@@ -6,9 +6,10 @@ import {
   LineCapStyle,
   type PDFImage,
 } from "pdf-lib";
-import type { Annotation, InkStroke } from "./types";
+import type { Annotation, InkStroke, FormValues } from "./types";
 import { annotationToPdfRect, textBaselineY, hexToRgb01 } from "./coords";
 import { pointsToSvgPath } from "./ink";
+import { applyFormValues } from "./forms";
 
 /** Matches Tailwind's `leading-tight` used by the on-screen overlay. */
 const LINE_HEIGHT = 1.25;
@@ -22,14 +23,23 @@ const LINE_HEIGHT = 1.25;
  *   2. baseline offset for drawText (textBaselineY)
  *   3. object-contain fit for signature images (scaleToFit + centering),
  *      mirroring how the <img> renders inside the Rnd box on screen.
+ *
+ * AcroForm values (if any) are written and flattened first, so filled fields
+ * become permanent page content underneath any overlapping annotations.
  */
 export async function bakeAnnotations(
   pdfBytes: Uint8Array,
   annotations: Annotation[],
-  strokes: InkStroke[] = []
+  strokes: InkStroke[] = [],
+  formValues: FormValues = {}
 ): Promise<Uint8Array> {
   const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
   const font = await loadAnnotationFont(doc);
+
+  // Fill + flatten the form before drawing, so flattened field content sits
+  // below the user's annotations and the page list below stays in sync.
+  await applyFormValues(doc, formValues, font, true);
+
   const pages = doc.getPages();
 
   // Embed each unique signature PNG only once, even if placed multiple times.
